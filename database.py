@@ -14,13 +14,15 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from utils import APP_VERSION, allocation_amount
+from utils import APP_VERSION, UNCLASSIFIED, allocation_amount, default_services_dataset
 
 BACKUP_FORMAT = "gestion-production-backup"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 # Ordre d'insertion (respecte les clés étrangères)
 TABLES: list[str] = [
+    "services",
+    "role_services",
     "workers",
     "worker_roles",
     "projects",
@@ -29,8 +31,20 @@ TABLES: list[str] = [
     "allocations",
 ]
 
+# Tables apparues avec la version 2 du schéma (absentes des sauvegardes v1)
+V2_TABLES = ("services", "role_services")
+
 # Colonnes : (nom, type python attendu, obligatoire, nullable)
 COLUMNS: dict[str, list[tuple[str, tuple, bool, bool]]] = {
+    "services": [
+        ("id", (int,), True, False),
+        ("name", (str,), True, False),
+        ("position", (int,), False, True),
+    ],
+    "role_services": [
+        ("role", (str,), True, False),
+        ("service_id", (int,), False, True),
+    ],
     "workers": [
         ("id", (int,), True, False),
         ("name", (str,), True, False),
@@ -84,6 +98,7 @@ COLUMNS: dict[str, list[tuple[str, tuple, bool, bool]]] = {
 
 # Références (table, colonne) -> table cible
 FOREIGN_KEYS = {
+    ("role_services", "service_id"): "services",
     ("worker_roles", "worker_id"): "workers",
     ("invoices", "project_id"): "projects",
     ("expenses", "project_id"): "projects",
@@ -92,10 +107,25 @@ FOREIGN_KEYS = {
     ("allocations", "worker_id"): "workers",
 }
 
+
+def _key(table: str) -> str:
+    """Colonne identifiant une ligne (``id``, ou ``role`` pour role_services)."""
+    return "role" if table == "role_services" else "id"
+
+
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT
+);
+CREATE TABLE IF NOT EXISTS services (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    name     TEXT NOT NULL,
+    position INTEGER DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS role_services (
+    role       TEXT PRIMARY KEY COLLATE NOCASE,
+    service_id INTEGER REFERENCES services(id) ON DELETE SET NULL
 );
 CREATE TABLE IF NOT EXISTS workers (
     id    INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -184,6 +214,23 @@ class Database:
                 "INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)", (key, value)
             )
         self.conn.commit()
+        self._migrate()
+
+    def _migrate(self) -> None:
+        """Mise à niveau des bases créées avec une version précédente."""
+        if self.get_setting("services_initialized") == "1":
+            return
+        with self.transaction() as c:
+            if c.execute("SELECT COUNT(*) FROM services").fetchone()[0] == 0:
+                services, mapping = default_services_dataset()
+                c.executemany("INSERT INTO services(id, name, position) VALUES (?, ?, ?)",
+                              [(x["id"], x["name"], x["position"]) for x in services])
+                c.executemany("INSERT OR IGNORE INTO role_services(role, service_id) VALUES (?, ?)",
+                              [(x["role"], x["service_id"]) for x in mapping])
+            c.execute("INSERT INTO settings(key, value) VALUES ('services_initialized', '1') "
+                      "ON CONFLICT(key) DO UPDATE SET value = '1'")
+            c.execute("UPDATE settings SET value = ? WHERE key = 'schema_version'",
+                      (str(SCHEMA_VERSION),))
 
     def close(self) -> None:
         self.conn.close()
@@ -224,6 +271,70 @@ class Database:
 
     def all_settings(self) -> dict:
         return {r["key"]: r["value"] for r in self._rows("SELECT key, value FROM settings")}
+
+    # ------------------------------------------------------------------ #
+    # Services (catégories de métiers)
+    # ------------------------------------------------------------------ #
+    def list_services(self) -> list[dict]:
+        return self._rows("SELECT * FROM services ORDER BY COALESCE(position, 0), "
+                          "name COLLATE NOCASE")
+
+    def role_service_map(self) -> dict[str, int | None]:
+        """{métier en minuscules: id du service}"""
+        return {r["role"].lower(): r["service_id"]
+                for r in self._rows("SELECT role, service_id FROM role_services")}
+
+    def service_name_for_role(self, role: str | None) -> str:
+        if not role:
+            return UNCLASSIFIED
+        r = self._row("SELECT s.name FROM role_services rs JOIN services s "
+                      "ON s.id = rs.service_id WHERE rs.role = ?", (role,))
+        return r["name"] if r else UNCLASSIFIED
+
+    def known_roles(self) -> list[str]:
+        """Tous les métiers connus (barèmes, répartitions et rattachements)."""
+        names: dict[str, str] = {}
+        for sql in ("SELECT role FROM role_services",
+                    "SELECT DISTINCT role FROM worker_roles",
+                    "SELECT DISTINCT role FROM allocations WHERE role IS NOT NULL"):
+            for r in self._rows(sql):
+                if r["role"] and r["role"].strip():
+                    names.setdefault(r["role"].strip().lower(), r["role"].strip())
+        return sorted(names.values(), key=str.lower)
+
+    def save_services(self, services: list[dict], mapping: dict[str, int | None]) -> None:
+        """Enregistre la liste des services et le rattachement des métiers.
+
+        ``services`` : [{"id": id existant ou négatif si nouveau, "name": ...}] dans l'ordre voulu.
+        ``mapping``  : {métier: id de service (existant ou négatif) ou None}.
+        """
+        with self.transaction() as c:
+            keep = [x["id"] for x in services if x["id"] and x["id"] > 0]
+            if keep:
+                c.execute("DELETE FROM services WHERE id NOT IN (%s)" % ",".join("?" * len(keep)),
+                          keep)
+            else:
+                c.execute("DELETE FROM services")
+            real_ids: dict[int, int] = {}
+            for pos, x in enumerate(services):
+                if x["id"] and x["id"] > 0:
+                    c.execute("UPDATE services SET name = ?, position = ? WHERE id = ?",
+                              (x["name"].strip(), pos, x["id"]))
+                    real_ids[x["id"]] = x["id"]
+                else:
+                    cur = c.execute("INSERT INTO services(name, position) VALUES (?, ?)",
+                                    (x["name"].strip(), pos))
+                    real_ids[x["id"]] = cur.lastrowid
+            c.execute("DELETE FROM role_services")
+            for role, sid in mapping.items():
+                if role and role.strip():
+                    c.execute("INSERT OR REPLACE INTO role_services(role, service_id) VALUES (?, ?)",
+                              (role.strip(), real_ids.get(sid) if sid is not None else None))
+
+    def _set_role_service(self, c, role: str, service_id: int | None) -> None:
+        c.execute("INSERT INTO role_services(role, service_id) VALUES (?, ?) "
+                  "ON CONFLICT(role) DO UPDATE SET service_id = excluded.service_id",
+                  (role.strip(), service_id))
 
     # ------------------------------------------------------------------ #
     # Travailleurs & barèmes
@@ -271,6 +382,8 @@ class Database:
                 "VALUES (?, ?, ?, ?)",
                 (worker_id, r["role"].strip(), r["rate_type"], float(r["rate_value"])),
             )
+            if "service_id" in r:  # rattachement du métier à un service (global)
+                self._set_role_service(c, r["role"], r["service_id"])
 
     def add_worker(self, data: dict, roles: list[dict]) -> int:
         with self.transaction() as c:
@@ -506,10 +619,13 @@ class Database:
                    e.id AS expense_id, e.label AS expense_label, e.category,
                    e.amount AS expense_amount, e.date AS expense_date,
                    p.id AS project_id, p.name AS project_name, p.client AS project_client,
-                   p.date AS project_date
+                   p.date AS project_date,
+                   s.id AS service_id, s.name AS service_name
             FROM allocations a
             JOIN expenses e ON e.id = a.expense_id
             JOIN projects p ON p.id = e.project_id
+            LEFT JOIN role_services rs ON rs.role = a.role
+            LEFT JOIN services s ON s.id = rs.service_id
         """
         params: tuple = ()
         if project_id is not None:
@@ -519,6 +635,8 @@ class Database:
         rows = self._rows(sql, params)
         for r in rows:
             r["amount"] = allocation_amount(r["rate_type"], r["rate_value"], r["expense_amount"])
+            r["service_id"] = r["service_id"] or 0
+            r["service_name"] = r["service_name"] or UNCLASSIFIED
         return rows
 
     def _earnings_by_worker(self) -> dict[int, float]:
@@ -533,10 +651,17 @@ class Database:
             out[r["project_id"]] = round(out.get(r["project_id"], 0.0) + r["amount"], 2)
         return out
 
-    def worker_earnings_report(self, project_id: int | None = None) -> list[dict]:
-        """Gains consolidés par intervenant (filtrable par projet)."""
+    def worker_earnings_report(self, project_id: int | None = None,
+                               service_id: int | None = None) -> list[dict]:
+        """Gains consolidés par intervenant.
+
+        Filtrable par projet et par service (``service_id=0`` : métiers non classés).
+        """
         lines = self._allocation_lines(project_id)
+        if service_id is not None:
+            lines = [ln for ln in lines if ln["service_id"] == service_id]
         workers = {w["id"]: w for w in self.list_workers()}
+        role_map = self.role_service_map()
         report: dict[int, dict] = {}
         for line in lines:
             w = workers.get(line["worker_id"])
@@ -545,7 +670,9 @@ class Database:
             entry = report.setdefault(line["worker_id"], {
                 "worker_id": w["id"],
                 "name": w["name"],
-                "roles": [r["role"] for r in w["roles"]],
+                "roles": [r["role"] for r in w["roles"]
+                          if service_id is None
+                          or (role_map.get(r["role"].lower()) or 0) == service_id],
                 "lines": [],
                 "total": 0.0,
                 "projects": set(),
@@ -556,8 +683,26 @@ class Database:
         result = []
         for entry in report.values():
             entry["nb_projects"] = len(entry.pop("projects"))
+            if not entry["roles"]:  # métiers utilisés dans les lignes retenues
+                entry["roles"] = sorted({ln["role"] for ln in entry["lines"] if ln.get("role")})
             result.append(entry)
         result.sort(key=lambda e: (-e["total"], e["name"].lower()))
+        return result
+
+    @staticmethod
+    def service_summary(report: list[dict]) -> list[dict]:
+        """Totaux par service à partir d'un rapport de gains."""
+        out: dict[str, dict] = {}
+        for entry in report:
+            for ln in entry["lines"]:
+                s = out.setdefault(ln["service_name"], {"name": ln["service_name"],
+                                                        "service_id": ln["service_id"],
+                                                        "workers": set(), "total": 0.0})
+                s["workers"].add(entry["worker_id"])
+                s["total"] = round(s["total"] + ln["amount"], 2)
+        result = [{"name": v["name"], "service_id": v["service_id"],
+                   "nb_workers": len(v["workers"]), "total": v["total"]} for v in out.values()]
+        result.sort(key=lambda x: (x["service_id"] == 0, -x["total"]))
         return result
 
     def dashboard_stats(self) -> dict:
@@ -586,7 +731,7 @@ class Database:
         data = {}
         for table in TABLES:
             cols = ", ".join(c[0] for c in COLUMNS[table])
-            data[table] = self._rows(f"SELECT {cols} FROM {table} ORDER BY id")
+            data[table] = self._rows(f"SELECT {cols} FROM {table} ORDER BY {_key(table)}")
         return data
 
     def restore_data(self, data: dict[str, list[dict]]) -> None:
@@ -606,7 +751,18 @@ class Database:
                                     for row in data.get(table, [])])
 
     def clear_all(self) -> None:
-        self.restore_data({t: [] for t in TABLES})
+        """Vide les données d'activité (les services et rattachements sont conservés)."""
+        data = self.dump_data()
+        self.restore_data({t: (data[t] if t in V2_TABLES else []) for t in TABLES})
+
+    def complete_legacy_payload(self, payload: dict) -> dict:
+        """Sauvegarde v1 (sans services) : conserve les services actuels."""
+        data = payload.get("data") or {}
+        current = self.dump_data()
+        for table in V2_TABLES:
+            if table not in data:
+                data[table] = current[table]
+        return payload
 
     def export_json(self, path: str | Path) -> dict:
         payload = {
@@ -653,10 +809,16 @@ class Database:
             src = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
             src.row_factory = sqlite3.Row
             data = {}
+            version = SCHEMA_VERSION
             for table in TABLES:
                 cols = ", ".join(c[0] for c in COLUMNS[table])
-                data[table] = [dict(r) for r in src.execute(
-                    f"SELECT {cols} FROM {table} ORDER BY id")]
+                try:
+                    data[table] = [dict(r) for r in src.execute(
+                        f"SELECT {cols} FROM {table} ORDER BY {_key(table)}")]
+                except sqlite3.OperationalError:
+                    if table not in V2_TABLES:
+                        raise
+                    version = 1  # ancienne base sans services
             settings = {}
             try:
                 settings = {r["key"]: r["value"] for r in src.execute(
@@ -666,7 +828,7 @@ class Database:
             src.close()
         except sqlite3.Error as exc:
             raise BackupValidationError([f"Base SQLite illisible ou incompatible : {exc}"]) from exc
-        return {"format": BACKUP_FORMAT, "schema_version": SCHEMA_VERSION,
+        return {"format": BACKUP_FORMAT, "schema_version": version,
                 "settings": settings, "data": data}
 
     @staticmethod
@@ -687,6 +849,9 @@ class Database:
         ids: dict[str, set] = {}
         for table in TABLES:
             rows = data.get(table)
+            if rows is None and table in V2_TABLES and isinstance(version, int) and version < 2:
+                ids[table] = set()
+                continue
             if not isinstance(rows, list):
                 errors.append(f"Table « {table} » absente ou n'est pas une liste.")
                 ids[table] = set()
@@ -707,7 +872,9 @@ class Database:
                         errors.append(f"{where} : type invalide pour « {col} ».")
                 if "rate_type" in row and row.get("rate_type") not in ("fixed", "percent"):
                     errors.append(f"{where} : « rate_type » doit valoir 'fixed' ou 'percent'.")
-                rid = row.get("id")
+                rid = row.get(_key(table))
+                if isinstance(rid, str):
+                    rid = rid.strip().lower()
                 if rid in seen:
                     errors.append(f"{where} : identifiant {rid} en double.")
                 seen.add(rid)

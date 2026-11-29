@@ -282,7 +282,13 @@ def generate_expense_pdf(path: str, expense: dict, allocations: list[dict],
 # --------------------------------------------------------------------------- #
 
 def generate_global_pdf(path: str, report: list[dict], company: str, address: str,
-                        currency: str, scope_label: str) -> str:
+                        currency: str, scope_label: str,
+                        service_summary: list[dict] | None = None) -> str:
+    """Rapport des gains par intervenant.
+
+    ``scope_label`` décrit le filtre appliqué (projet · service).
+    ``service_summary`` (optionnel) ajoute un récapitulatif par service.
+    """
     st = _styles()
     money = lambda v: format_money(v, currency)  # noqa: E731
     title = "Rapport global des gains par intervenant"
@@ -316,18 +322,42 @@ def generate_global_pdf(path: str, report: list[dict], company: str, address: st
             rows.append([
                 Paragraph(_esc(line["project_name"]), st["cell"]),
                 Paragraph(_esc(line["expense_label"]), st["cell"]),
-                Paragraph(_esc(line.get("role") or "—"), st["cell"]),
+                Paragraph(_esc(line.get("role") or "—")
+                          + (f'<br/><font size="7" color="{MUTED.hexval()}">'
+                             f'{_esc(line["service_name"])}</font>'
+                             if service_summary and line.get("service_name") else ""),
+                          st["cell"]),
                 Paragraph(_esc(format_rate(line["rate_type"], line["rate_value"], currency)),
                           st["cell"]),
                 Paragraph(money(line["amount"]), st["cell_r"]),
             ])
         rows.append([Paragraph(f"Gain total cumulé — {_esc(entry['name'])}", st["cell_b"]),
                      "", "", "", Paragraph(money(entry["total"]), st["cell_rb"])])
-        t = _data_table(rows, [width * 0.24, width * 0.26, width * 0.15, width * 0.18,
+        t = _data_table(rows, [width * 0.23, width * 0.25, width * 0.19, width * 0.16,
                                width * 0.17], total_row=True)
         t.setStyle(TableStyle([("SPAN", (0, -1), (3, -1))]))
         section.append(t)
         flow.extend(section)
+
+    # Récapitulatif par service
+    if report and service_summary:
+        rows = [[Paragraph("Service", st["head"]), Paragraph("Intervenants", st["head_r"]),
+                 Paragraph("Total des gains", st["head_r"]), Paragraph("Part", st["head_r"])]]
+        for sv in service_summary:
+            share = sv["total"] / grand_total * 100 if grand_total else 0
+            rows.append([
+                Paragraph(_esc(sv["name"]), st["cell_b"]),
+                Paragraph(str(sv["nb_workers"]), st["cell_r"]),
+                Paragraph(money(sv["total"]), st["cell_rb"]),
+                Paragraph(f"{share:.1f}".replace(".", ",") + " %", st["cell_r"]),
+            ])
+        rows.append([Paragraph("TOTAL", st["cell_b"]), "",
+                     Paragraph(money(grand_total), st["cell_rb"]), Paragraph("100 %", st["cell_r"])])
+        t = _data_table(rows, [width * 0.46, width * 0.16, width * 0.24, width * 0.14],
+                        total_row=True)
+        t.setStyle(TableStyle([("SPAN", (0, -1), (1, -1))]))
+        flow.append(CondPageBreak(50 * mm))
+        flow.append(KeepTogether([Paragraph("Récapitulatif par service", st["h2"]), t]))
 
     # Récapitulatif final
     if report:

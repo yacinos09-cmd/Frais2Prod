@@ -189,6 +189,54 @@ DEFAULT_ROLES = [
     "Assistant réalisateur",
     "Maquilleur",
     "Comédien",
+    "Commercial",
+    "Chargé de clientèle",
+    "Journaliste",
+    "Rédacteur",
+    "Community manager",
 ]
+
+# Services (catégories de métiers) créés au premier lancement — modifiables dans l'application.
+DEFAULT_SERVICES = [
+    "Service production",
+    "Service post-production",
+    "Service commercial",
+    "Service information",
+]
+
+# Rattachement par défaut des métiers à un service
+DEFAULT_ROLE_SERVICES = {
+    "Voix off": "Service production",
+    "Réalisateur": "Service production",
+    "Producteur": "Service production",
+    "Directeur de production": "Service production",
+    "Chef opérateur": "Service production",
+    "Cadreur": "Service production",
+    "Régisseur": "Service production",
+    "Assistant réalisateur": "Service production",
+    "Maquilleur": "Service production",
+    "Comédien": "Service production",
+    "Monteur": "Service post-production",
+    "Ingénieur du son": "Service post-production",
+    "Mixeur": "Service post-production",
+    "Étalonneur": "Service post-production",
+    "Motion designer": "Service post-production",
+    "Commercial": "Service commercial",
+    "Chargé de clientèle": "Service commercial",
+    "Journaliste": "Service information",
+    "Rédacteur": "Service information",
+    "Community manager": "Service information",
+}
+
+UNCLASSIFIED = "Non classé"
+
+
+def default_services_dataset() -> tuple[list[dict], list[dict]]:
+    """Services et rattachements par défaut, au format des tables de la base."""
+    services = [{"id": i + 1, "name": n, "position": i} for i, n in enumerate(DEFAULT_SERVICES)]
+    ids = {s["name"]: s["id"] for s in services}
+    role_services = [{"role": r, "service_id": ids[s]} for r, s in DEFAULT_ROLE_SERVICES.items()]
+    return services, role_services
+
 
 RATE_TYPES = {"fixed": "Montant fixe", "percent": "Pourcentage (%)"}

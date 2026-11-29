@@ -17,7 +17,7 @@ python main.py
 ```
 
 Au premier lancement, la base est créée et remplie avec un **jeu de données de démonstration**
-(3 projets, 8 intervenants, 8 frais, 18 répartitions). Bouton **« ⟳ Données de démo »** pour réinitialiser
+(4 services, 3 projets, 10 intervenants, 10 frais, 21 répartitions). Bouton **« ⟳ Données de démo »** pour réinitialiser
 à tout moment (action annulable).
 
 ## 2. Compilation en exécutable autonome
@@ -111,7 +111,20 @@ et **sélecteur de devise** (FDJ, EUR, USD, XOF, XAF, MAD, CAD, CHF, GBP — dev
 | **Tableau de bord** | Total encaissé, total des frais, total réparti, reste à répartir, marge ; gains par intervenant ; synthèse par projet (double-clic → ouvre le projet) |
 | **Projets & Répartitions** | Liste filtrable des projets ; factures payées ; frais de production ; grille de répartition avec **montant / réparti / reste** en temps réel (pastille rouge + barre rouge en cas de dépassement) ; bouton **« Exporter PDF du frais »** |
 | **Travailleurs & Barèmes** | Référentiel indépendant : nom, contact, **plusieurs métiers** chacun avec un barème par défaut (montant fixe ou %) ; détail des participations et gains cumulés |
-| **Rapport Global PDF** | Aperçu arborescent des gains par personne, filtre par projet, bouton **« Générer le PDF Global »** |
+| **Rapport Global PDF** | Aperçu arborescent des gains par personne, filtres **par projet** et **par service**, bouton **« Générer le PDF Global »** |
+
+### Services (catégories de métiers)
+Chaque métier est rattaché à un **service** : par défaut *Service production*, *Service post-production*,
+*Service commercial* et *Service information* (modifiables).
+- **Créer, renommer, réordonner ou supprimer des services** et **rattacher chaque métier** :
+  onglet *Travailleurs & Barèmes* → bouton **« 🗂 Services & métiers »** (ou menu *Fichier*).
+- Le service d'un métier se choisit aussi directement dans la fiche d'un intervenant (colonne *Service*).
+  Le rattachement est commun à toute l'équipe : tous les « Monteur » appartiennent au même service.
+- Un métier sans service apparaît dans « Non classé ». Supprimer un service rend ses métiers « Non classé ».
+- **Rapport global** : filtre **Service** (tous, un service, ou non classés). Le PDF reprend le filtre
+  dans son périmètre ; sans filtre de service, il ajoute un **récapitulatif par service** (intervenants, total, part).
+- Toutes ces modifications sont annulables (Ctrl+Z) et incluses dans les sauvegardes.
+  Les anciennes sauvegardes (sans services) restent importables : les services actuels sont alors conservés.
 
 ### Logique de répartition
 - Un frais peut être rattaché à une facture client du projet.
@@ -139,10 +152,11 @@ Format JSON :
 ```json
 {
   "format": "gestion-production-backup",
-  "schema_version": 1,
+  "schema_version": 2,
   "exported_at": "2026-11-27T14:00:00",
   "settings": {"company_name": "...", "company_address": "...", "currency": "FDJ"},
-  "data": {"workers": [], "worker_roles": [], "projects": [], "invoices": [], "expenses": [], "allocations": []}
+  "data": {"services": [], "role_services": [], "workers": [], "worker_roles": [], "projects": [],
+           "invoices": [], "expenses": [], "allocations": []}
 }
 ```
 
@@ -176,6 +190,7 @@ GestionProduction.spec  Configuration PyInstaller commune
 ```
 
 ### Schéma de données
+`services` (catégories) ← `role_services` (métier → service)
 `workers` (intervenants) → `worker_roles` (métiers + barème par défaut)
 `projects` → `invoices` (factures encaissées) et `expenses` (frais, lien optionnel vers une facture)
 `expenses` → `allocations` (intervenant, métier, barème appliqué : `fixed` | `percent`)
