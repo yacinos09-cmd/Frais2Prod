@@ -22,12 +22,12 @@ import pdf_generator
 from database import BackupValidationError, Database
 from history import HistoryManager
 from ui_dialogs import (
-    AllocationDialog, ExpenseDialog, InvoiceDialog, ProjectDialog, SettingsDialog,
-    WorkerDialog, configure_table, make_button, repolish,
+    AllocationDialog, ExpenseDialog, InvoiceDialog, ProjectDialog, ServicesDialog,
+    SettingsDialog, WorkerDialog, configure_table, make_button, repolish,
 )
 from utils import (
-    APP_DISPLAY_NAME, APP_VERSION, CURRENCIES, documents_dir, format_date, format_money,
-    format_rate, resource_path, slugify,
+    APP_DISPLAY_NAME, APP_VERSION, CURRENCIES, UNCLASSIFIED, documents_dir, format_date,
+    format_money, format_rate, resource_path, slugify,
 )
 
 ROLE_ID = Qt.UserRole
@@ -766,6 +766,9 @@ class WorkersTab(QWidget):
                                    "Référentiel central des intervenants, réutilisable dans "
                                    "tous les projets."))
         head.addStretch(1)
+        head.addWidget(make_button("🗂  Services && métiers",
+                                   tooltip="Créer les services et y rattacher chaque métier",
+                                   slot=self.main.edit_services))
         head.addWidget(make_button("＋ Nouvel intervenant", "primary", slot=self.add_worker))
         root.addLayout(head)
 
@@ -810,7 +813,8 @@ class WorkersTab(QWidget):
         t1.setObjectName("SectionTitle")
         rl.addWidget(t1)
         self.t_roles = QTableWidget()
-        configure_table(self.t_roles, ["Métier", "Type", "Barème par défaut"], stretch_col=0)
+        configure_table(self.t_roles, ["Métier", "Service", "Type", "Barème par défaut"],
+                        stretch_col=0)
         self.t_roles.setMaximumHeight(190)
         rl.addWidget(self.t_roles)
         rl.addSpacing(8)
@@ -874,10 +878,13 @@ class WorkersTab(QWidget):
         self.l_contact.setText(contact)
         self.t_roles.setRowCount(len(w["roles"]))
         for r, role in enumerate(w["roles"]):
+            service = self.main.db.service_name_for_role(role["role"])
             self.t_roles.setItem(r, 0, cell(role["role"], bold=True))
-            self.t_roles.setItem(r, 1, cell("Pourcentage" if role["rate_type"] == "percent"
+            self.t_roles.setItem(r, 1, cell(service, color=MUTED if service == UNCLASSIFIED
+                                            else None))
+            self.t_roles.setItem(r, 2, cell("Pourcentage" if role["rate_type"] == "percent"
                                             else "Montant fixe", color=MUTED))
-            self.t_roles.setItem(r, 2, cell(format_rate(role["rate_type"], role["rate_value"], cur)))
+            self.t_roles.setItem(r, 3, cell(format_rate(role["rate_type"], role["rate_value"], cur)))
         report = [e for e in self.main.db.worker_earnings_report() if e["worker_id"] == wid]
         lines = report[0]["lines"] if report else []
         self.t_parts.setRowCount(len(lines))
@@ -890,8 +897,9 @@ class WorkersTab(QWidget):
         self.l_total.setText(f"Gain total cumulé : {format_money(total, cur)}")
 
     def add_worker(self):
-        dlg = WorkerDialog(self, self.main.currency,
-                           role_suggestions=self.main.db.all_role_names())
+        db = self.main.db
+        dlg = WorkerDialog(self, self.main.currency, role_suggestions=db.known_roles(),
+                           services=db.list_services(), role_map=db.role_service_map())
         if dlg.exec():
             data, roles = dlg.get_data(), dlg.get_roles()
             new_id = self.main.run(f"Ajout de l'intervenant « {data['name']} »",
@@ -902,8 +910,10 @@ class WorkersTab(QWidget):
         wid = selected_id(self.table)
         if wid is None:
             return
-        dlg = WorkerDialog(self, self.main.currency, self.main.db.get_worker(wid),
-                           role_suggestions=self.main.db.all_role_names())
+        db = self.main.db
+        dlg = WorkerDialog(self, self.main.currency, db.get_worker(wid),
+                           role_suggestions=db.known_roles(),
+                           services=db.list_services(), role_map=db.role_service_map())
         if dlg.exec():
             data, roles = dlg.get_data(), dlg.get_roles()
             self.main.run(f"Modification de l'intervenant « {data['name']} »",
@@ -945,9 +955,16 @@ class ReportTab(QWidget):
         lbl.setObjectName("Muted")
         head.addWidget(lbl)
         self.filter = QComboBox()
-        self.filter.setMinimumWidth(280)
+        self.filter.setMinimumWidth(240)
         self.filter.currentIndexChanged.connect(self._load)
         head.addWidget(self.filter)
+        lbl2 = QLabel("Service :")
+        lbl2.setObjectName("Muted")
+        head.addWidget(lbl2)
+        self.service_filter = QComboBox()
+        self.service_filter.setMinimumWidth(200)
+        self.service_filter.currentIndexChanged.connect(self._load)
+        head.addWidget(self.service_filter)
         self.b_pdf = make_button("📄  Générer le PDF Global", "primary", slot=self.export_pdf)
         head.addWidget(self.b_pdf)
         root.addLayout(head)
@@ -957,9 +974,9 @@ class ReportTab(QWidget):
         cl = QVBoxLayout(card)
         cl.setContentsMargins(14, 14, 14, 14)
         self.tree = QTreeWidget()
-        self.tree.setColumnCount(5)
+        self.tree.setColumnCount(6)
         self.tree.setHeaderLabels(["Intervenant / Projet", "Frais de production", "Métier",
-                                   "Barème", "Montant"])
+                                   "Service", "Barème", "Montant"])
         self.tree.setAlternatingRowColors(True)
         self.tree.setUniformRowHeights(False)
         self.tree.setSelectionMode(QAbstractItemView.SingleSelection)
@@ -967,9 +984,13 @@ class ReportTab(QWidget):
         hh.setStretchLastSection(False)
         hh.setSectionResizeMode(0, QHeaderView.Stretch)
         hh.setSectionResizeMode(1, QHeaderView.Stretch)
-        for c in (2, 3, 4):
+        for c in (2, 3, 4, 5):
             hh.setSectionResizeMode(c, QHeaderView.ResizeToContents)
         cl.addWidget(self.tree, 1)
+        self.l_services = QLabel("")
+        self.l_services.setObjectName("Muted")
+        self.l_services.setWordWrap(True)
+        cl.addWidget(self.l_services)
         foot = QHBoxLayout()
         self.l_summary = QLabel("")
         self.l_summary.setObjectName("Muted")
@@ -991,10 +1012,24 @@ class ReportTab(QWidget):
         idx = self.filter.findData(current)
         self.filter.setCurrentIndex(idx if idx >= 0 else 0)
         self.filter.blockSignals(False)
+        current_s = self.service_filter.currentData()
+        self.service_filter.blockSignals(True)
+        self.service_filter.clear()
+        self.service_filter.addItem("Tous les services", None)
+        for sv in self.main.db.list_services():
+            self.service_filter.addItem(sv["name"], sv["id"])
+        self.service_filter.addItem(UNCLASSIFIED, 0)
+        idx = self.service_filter.findData(current_s)
+        self.service_filter.setCurrentIndex(idx if idx >= 0 else 0)
+        self.service_filter.blockSignals(False)
         self._load()
 
     def _report(self):
-        return self.main.db.worker_earnings_report(self.filter.currentData())
+        return self.main.db.worker_earnings_report(self.filter.currentData(),
+                                                   self.service_filter.currentData())
+
+    def scope_label(self) -> str:
+        return (f"{self.filter.currentText()} · {self.service_filter.currentText()}")
 
     def _load(self, *_):
         cur = self.main.currency
@@ -1006,20 +1041,21 @@ class ReportTab(QWidget):
         for e in report:
             top = QTreeWidgetItem([e["name"], f"{len(e['lines'])} ligne(s) · "
                                    f"{e['nb_projects']} projet(s)", ", ".join(e["roles"]), "",
-                                   m(e["total"])])
-            for c in range(5):
+                                   "", m(e["total"])])
+            for c in range(6):
                 top.setFont(c, bold)
             top.setForeground(1, MUTED)
-            top.setTextAlignment(4, Qt.AlignRight | Qt.AlignVCenter)
+            top.setTextAlignment(5, Qt.AlignRight | Qt.AlignVCenter)
             top.setSizeHint(0, QSize(0, 34))
             for ln in e["lines"]:
                 child = QTreeWidgetItem([ln["project_name"], ln["expense_label"],
-                                         ln.get("role") or "—",
+                                         ln.get("role") or "—", ln["service_name"],
                                          format_rate(ln["rate_type"], ln["rate_value"], cur),
                                          m(ln["amount"])])
-                child.setTextAlignment(4, Qt.AlignRight | Qt.AlignVCenter)
+                child.setTextAlignment(5, Qt.AlignRight | Qt.AlignVCenter)
                 child.setSizeHint(0, QSize(0, 28))
                 child.setForeground(3, MUTED)
+                child.setForeground(4, MUTED)
                 top.addChild(child)
             self.tree.addTopLevelItem(top)
         self.tree.expandAll()
@@ -1027,11 +1063,17 @@ class ReportTab(QWidget):
         self.l_summary.setText(f"{len(report)} intervenant(s) rémunéré(s) · "
                                f"{sum(len(e['lines']) for e in report)} ligne(s) de répartition")
         self.l_total.setText(f"Total des gains : {m(total)}")
+        summary = self.main.db.service_summary(report)
+        self.l_services.setText("Par service :  " + "   ·   ".join(
+            f"<b>{x['name']}</b> {m(x['total'])}" for x in summary) if summary else "")
         self.b_pdf.setEnabled(True)
 
     def export_pdf(self):
-        scope = self.filter.currentText()
-        suffix = "tous-projets" if self.filter.currentData() is None else slugify(scope, 30)
+        scope = self.scope_label()
+        suffix = "tous-projets" if self.filter.currentData() is None \
+            else slugify(self.filter.currentText(), 30)
+        if self.service_filter.currentData() is not None:
+            suffix += "-" + slugify(self.service_filter.currentText(), 30)
         default = os.path.join(self.main.last_dir,
                                f"rapport-gains-{suffix}-{date.today().isoformat()}.pdf")
         path, _ = QFileDialog.getSaveFileName(self, "Enregistrer le rapport global", default,
@@ -1041,9 +1083,12 @@ class ReportTab(QWidget):
         if not path.lower().endswith(".pdf"):
             path += ".pdf"
         try:
-            pdf_generator.generate_global_pdf(path, self._report(), self.main.company_name,
+            report = self._report()
+            summary = (self.main.db.service_summary(report)
+                       if self.service_filter.currentData() is None else None)
+            pdf_generator.generate_global_pdf(path, report, self.main.company_name,
                                               self.main.company_address, self.main.currency,
-                                              scope)
+                                              scope, service_summary=summary)
         except Exception as exc:  # pragma: no cover
             self.main.error("Erreur lors de la génération du PDF", exc)
             return
@@ -1138,6 +1183,9 @@ class MainWindow(QMainWindow):
         self.a_settings = QAction("⚙  Paramètres", self)
         self.a_settings.setShortcut(QKeySequence(QKeySequence.Preferences))
         self.a_settings.triggered.connect(self.edit_settings)
+        self.a_services = QAction("🗂  Services && métiers…", self)
+        self.a_services.setToolTip("Créer les services et y rattacher chaque métier")
+        self.a_services.triggered.connect(self.edit_services)
         self.a_clear = QAction("Vider toutes les données…", self)
         self.a_clear.triggered.connect(self.clear_data)
         self.a_quit = QAction("Quitter", self)
@@ -1190,6 +1238,7 @@ class MainWindow(QMainWindow):
         m_file.addAction(self.a_import)
         m_file.addSeparator()
         m_file.addAction(self.a_settings)
+        m_file.addAction(self.a_services)
         m_file.addAction(self.a_open_folder)
         m_file.addSeparator()
         m_file.addAction(self.a_demo)
@@ -1303,6 +1352,14 @@ class MainWindow(QMainWindow):
             self.refresh_all()
             self.status("✔ Paramètres enregistrés")
 
+    def edit_services(self):
+        db = self.db
+        dlg = ServicesDialog(self, db.list_services(), db.known_roles(), db.role_service_map())
+        if dlg.exec():
+            services, mapping = dlg.get_result()
+            self.run("Modification des services et des métiers", db.save_services,
+                     services, mapping)
+
     # ---------------------------------------------------------------- #
     # Export / import de la base
     # ---------------------------------------------------------------- #
@@ -1338,7 +1395,7 @@ class MainWindow(QMainWindow):
     def _counts_text(counts: dict) -> str:
         labels = {"projects": "projet(s)", "invoices": "facture(s)", "expenses": "frais",
                   "allocations": "répartition(s)", "workers": "intervenant(s)",
-                  "worker_roles": "barème(s)"}
+                  "worker_roles": "barème(s)", "services": "service(s)"}
         return " · ".join(f"{counts.get(k, 0)} {v}" for k, v in labels.items())
 
     def import_db(self):
@@ -1359,6 +1416,8 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             self.error("Lecture impossible", exc)
             return
+        if payload.get("schema_version", 1) < 2:
+            self.db.complete_legacy_payload(payload)  # ancienne sauvegarde : garde les services
         counts = {t: len(v) for t, v in payload["data"].items()}
         when = payload.get("exported_at", "date inconnue")
         if not self.confirm(
