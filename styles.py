@@ -320,6 +320,22 @@ QTableWidget, QTreeWidget {{
     selection-color: {C['text']};
     outline: 0;
 }}
+QListWidget {{
+    background: {C['surface']};
+    border: 1px solid {C['border']};
+    border-radius: 8px;
+    padding: 4px;
+    outline: 0;
+}}
+QListWidget::item {{
+    padding: 8px 10px;
+    border-radius: 6px;
+}}
+QListWidget::item:selected {{
+    background: {C['accent_soft']};
+    color: {C['accent']};
+    font-weight: 600;
+}}
 QTableWidget::item, QTreeWidget::item {{
     padding: 6px 8px;
     border-bottom: 1px solid #F1F5F9;
