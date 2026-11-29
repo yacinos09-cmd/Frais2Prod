@@ -8,12 +8,13 @@ from PySide6.QtCore import QDate, Qt
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDateEdit, QDialog, QDialogButtonBox,
     QDoubleSpinBox, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
-    QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QTableWidget, QVBoxLayout, QWidget,
+    QInputDialog, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit,
+    QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from utils import (
-    DEFAULT_ROLES, EXPENSE_CATEGORIES, PROJECT_STATUSES, RATE_TYPES, allocation_amount,
-    currency_decimals, format_money, format_rate, today_iso,
+    DEFAULT_ROLES, EXPENSE_CATEGORIES, PROJECT_STATUSES, RATE_TYPES, UNCLASSIFIED,
+    allocation_amount, currency_decimals, format_money, format_rate, today_iso,
 )
 
 # --------------------------------------------------------------------------- #
@@ -65,6 +66,17 @@ def percent_spin() -> QDoubleSpinBox:
     sp.setButtonSymbols(QDoubleSpinBox.NoButtons)
     sp.setAlignment(Qt.AlignRight)
     return sp
+
+
+def service_combo(services: list[dict], selected: int | None = None) -> QComboBox:
+    """Liste déroulante des services (+ « Non classé »)."""
+    cb = QComboBox()
+    cb.addItem(f"— {UNCLASSIFIED} —", None)
+    for sv in services:
+        cb.addItem(sv["name"], sv["id"])
+    idx = cb.findData(selected) if selected is not None else 0
+    cb.setCurrentIndex(max(idx, 0))
+    return cb
 
 
 def date_edit(iso: str | None = None) -> QDateEdit:
@@ -129,8 +141,9 @@ class _BaseDialog(QDialog):
         self.form.setVerticalSpacing(10)
         self._root.addLayout(self.form)
 
-    def add_buttons(self, ok_text: str = "Enregistrer"):
-        self._root.addStretch(1)
+    def add_buttons(self, ok_text: str = "Enregistrer", stretch: bool = True):
+        if stretch:
+            self._root.addStretch(1)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         ok = bb.button(QDialogButtonBox.Ok)
         ok.setText(ok_text)
@@ -343,15 +356,19 @@ class ExpenseDialog(_BaseDialog):
 # --------------------------------------------------------------------------- #
 
 class WorkerDialog(_BaseDialog):
-    COL_ROLE, COL_TYPE, COL_VALUE = range(3)
+    COL_ROLE, COL_SERVICE, COL_TYPE, COL_VALUE = range(4)
 
     def __init__(self, parent, currency: str, worker: dict | None = None,
-                 role_suggestions: list[str] | None = None):
+                 role_suggestions: list[str] | None = None,
+                 services: list[dict] | None = None, role_map: dict | None = None):
         super().__init__(parent, "Modifier l'intervenant" if worker else "Nouvel intervenant",
                          "Un intervenant peut exercer plusieurs métiers, chacun avec son barème "
-                         "par défaut (montant fixe ou pourcentage du frais).")
-        self.setMinimumWidth(700)
+                         "par défaut (montant fixe ou pourcentage du frais). Chaque métier est "
+                         "rattaché à un service, utilisé pour filtrer le rapport global.")
+        self.setMinimumWidth(900)
         self.currency = currency
+        self.services = services or []
+        self.role_map = dict(role_map or {})
         self.role_suggestions = sorted(set(DEFAULT_ROLES) | set(role_suggestions or []),
                                        key=str.lower)
         w = worker or {}
@@ -369,17 +386,20 @@ class WorkerDialog(_BaseDialog):
         lbl = QLabel("Métiers & barèmes de paiement")
         lbl.setObjectName("SectionTitle")
         self._root.addWidget(lbl)
-        self.table = QTableWidget(0, 3)
-        self.table.setHorizontalHeaderLabels(["Métier / rôle", "Type de barème", "Valeur par défaut"])
+        self.table = QTableWidget(0, 4)
+        self.table.setHorizontalHeaderLabels(["Métier / rôle", "Service", "Type de barème",
+                                              "Valeur par défaut"])
         self.table.verticalHeader().setVisible(False)
         self.table.verticalHeader().setDefaultSectionSize(40)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
         hh = self.table.horizontalHeader()
         hh.setSectionResizeMode(0, QHeaderView.Stretch)
-        hh.setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        hh.setSectionResizeMode(2, QHeaderView.Fixed)
-        self.table.setColumnWidth(2, 190)
+        hh.setSectionResizeMode(1, QHeaderView.Fixed)
+        self.table.setColumnWidth(1, 200)
+        hh.setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(3, QHeaderView.Fixed)
+        self.table.setColumnWidth(3, 190)
         self.table.setMinimumHeight(170)
         self._root.addWidget(self.table)
 
@@ -404,6 +424,14 @@ class WorkerDialog(_BaseDialog):
         cb_role.addItems(self.role_suggestions)
         cb_role.setCurrentText(role)
         cb_role.lineEdit().setPlaceholderText("Choisir ou saisir un métier")
+        cb_service = service_combo(self.services, self.role_map.get(role.lower()) if role else None)
+
+        def role_changed(text: str):
+            key = text.strip().lower()
+            if key in self.role_map:  # métier déjà rattaché : reprend son service
+                idx = cb_service.findData(self.role_map[key])
+                cb_service.setCurrentIndex(max(idx, 0))
+        cb_role.currentTextChanged.connect(role_changed)
         cb_type = QComboBox()
         for key, label in RATE_TYPES.items():
             cb_type.addItem(label, key)
@@ -431,6 +459,7 @@ class WorkerDialog(_BaseDialog):
         container.sp_fixed = sp_fixed
         container.sp_pct = sp_pct
         self.table.setCellWidget(r, self.COL_ROLE, cb_role)
+        self.table.setCellWidget(r, self.COL_SERVICE, cb_service)
         self.table.setCellWidget(r, self.COL_TYPE, cb_type)
         self.table.setCellWidget(r, self.COL_VALUE, container)
         if not role:
@@ -452,7 +481,9 @@ class WorkerDialog(_BaseDialog):
             rtype = self.table.cellWidget(r, self.COL_TYPE).currentData()
             box = self.table.cellWidget(r, self.COL_VALUE)
             value = box.sp_pct.value() if rtype == "percent" else box.sp_fixed.value()
-            roles.append({"role": role, "rate_type": rtype, "rate_value": value})
+            service_id = self.table.cellWidget(r, self.COL_SERVICE).currentData()
+            roles.append({"role": role, "rate_type": rtype, "rate_value": value,
+                          "service_id": service_id})
         return roles
 
     def validate(self):
@@ -628,12 +659,13 @@ class AllocationDialog(_BaseDialog):
 
     def _update_barem_hint(self):
         b = self._barem_for(self.role.currentText())
+        service = self.db.service_name_for_role(self.role.currentText().strip())
         if b:
-            self.barem_hint.setText("Barème par défaut de ce métier : "
+            self.barem_hint.setText("Barème par défaut : "
                                     + format_rate(b["rate_type"], b["rate_value"], self.currency)
-                                    + " (modifiable pour ce frais)")
+                                    + f" (modifiable pour ce frais) · {service}")
         else:
-            self.barem_hint.setText("Aucun barème par défaut pour ce métier.")
+            self.barem_hint.setText(f"Aucun barème par défaut pour ce métier · {service}")
 
     def _on_type_changed(self, *_):
         is_pct = self.rate_type.currentData() == "percent"
@@ -736,3 +768,185 @@ class SettingsDialog(_BaseDialog):
             "company_address": self.address.toPlainText().strip(),
             "open_pdf_after_export": "1" if self.open_pdf.isChecked() else "0",
         }
+
+
+# --------------------------------------------------------------------------- #
+# Services (catégories de métiers)
+# --------------------------------------------------------------------------- #
+
+class ServicesDialog(_BaseDialog):
+    """Création des services et rattachement de chaque métier à un service."""
+
+    def __init__(self, parent, services: list[dict], roles: list[str], role_map: dict):
+        super().__init__(parent, "Services & métiers",
+                         "Créez vos services (ex. : Service commercial, Service production, "
+                         "Service information…) puis rattachez chaque métier à un service. "
+                         "Le rapport global PDF peut ensuite être filtré par service.")
+        self.setMinimumSize(860, 560)
+        self._next_tmp = -1
+        body = QHBoxLayout()
+        body.setSpacing(16)
+        self._root.addLayout(body, 1)
+
+        # -- Services --
+        left = QVBoxLayout()
+        t = QLabel("Services")
+        t.setObjectName("SectionTitle")
+        left.addWidget(t)
+        self.list = QListWidget()
+        self.list.setMinimumWidth(260)
+        self.list.setSpacing(2)
+        for sv in services:
+            it = QListWidgetItem(sv["name"])
+            it.setData(Qt.UserRole, sv["id"])
+            self.list.addItem(it)
+        self.list.itemDoubleClicked.connect(lambda *_: self.rename_service())
+        left.addWidget(self.list, 1)
+        r1 = QHBoxLayout()
+        r1.addWidget(make_button("＋ Nouveau", "primary", slot=self.add_service))
+        r1.addWidget(make_button("Renommer", slot=self.rename_service))
+        left.addLayout(r1)
+        r2 = QHBoxLayout()
+        r2.addWidget(make_button("▲", tooltip="Monter", slot=lambda: self.move(-1)))
+        r2.addWidget(make_button("▼", tooltip="Descendre", slot=lambda: self.move(1)))
+        r2.addWidget(make_button("Supprimer", "danger", slot=self.delete_service))
+        left.addLayout(r2)
+        body.addLayout(left)
+
+        # -- Métiers --
+        right = QVBoxLayout()
+        t2 = QLabel("Rattachement des métiers")
+        t2.setObjectName("SectionTitle")
+        right.addWidget(t2)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("🔍  Filtrer les métiers…")
+        self.search.setClearButtonEnabled(True)
+        self.search.textChanged.connect(self._filter)
+        right.addWidget(self.search)
+        self.table = QTableWidget(0, 2)
+        self.table.setHorizontalHeaderLabels(["Métier", "Service"])
+        self.table.horizontalHeader().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        self.table.verticalHeader().setVisible(False)
+        self.table.verticalHeader().setDefaultSectionSize(40)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        hh = self.table.horizontalHeader()
+        hh.setSectionResizeMode(0, QHeaderView.Stretch)
+        hh.setSectionResizeMode(1, QHeaderView.Fixed)
+        self.table.setColumnWidth(1, 250)
+        right.addWidget(self.table, 1)
+        r3 = QHBoxLayout()
+        r3.addWidget(make_button("＋ Ajouter un métier", slot=self.add_role))
+        r3.addStretch(1)
+        right.addLayout(r3)
+        body.addLayout(right, 1)
+
+        for role in roles:
+            self._add_role_row(role, role_map.get(role.lower()))
+        if self.list.count():
+            self.list.setCurrentRow(0)
+        self.add_buttons(stretch=False)
+
+    # -- services ------------------------------------------------------ #
+    def _services(self) -> list[dict]:
+        return [{"id": self.list.item(i).data(Qt.UserRole), "name": self.list.item(i).text()}
+                for i in range(self.list.count())]
+
+    def _ask_name(self, title: str, current: str = "") -> str | None:
+        name, ok = QInputDialog.getText(self, title, "Nom du service :", text=current)
+        name = name.strip()
+        if not ok or not name:
+            return None
+        others = [s["name"].lower() for s in self._services() if s["name"] != current]
+        if name.lower() in others:
+            QMessageBox.warning(self, "Doublon", f"Le service « {name} » existe déjà.")
+            return None
+        return name
+
+    def _refresh_combos(self):
+        services = self._services()
+        for r in range(self.table.rowCount()):
+            old = self.table.cellWidget(r, 1)
+            current = old.currentData()
+            ids = [s["id"] for s in services]
+            new = service_combo(services, current if current in ids else None)
+            self.table.setCellWidget(r, 1, new)
+
+    def add_service(self):
+        name = self._ask_name("Nouveau service")
+        if name:
+            it = QListWidgetItem(name)
+            it.setData(Qt.UserRole, self._next_tmp)
+            self._next_tmp -= 1
+            self.list.addItem(it)
+            self.list.setCurrentItem(it)
+            self._refresh_combos()
+
+    def rename_service(self):
+        it = self.list.currentItem()
+        if not it:
+            return
+        name = self._ask_name("Renommer le service", it.text())
+        if name:
+            it.setText(name)
+            self._refresh_combos()
+
+    def delete_service(self):
+        it = self.list.currentItem()
+        if not it:
+            return
+        sid = it.data(Qt.UserRole)
+        n = sum(1 for r in range(self.table.rowCount())
+                if self.table.cellWidget(r, 1).currentData() == sid)
+        msg = f"Supprimer le service « {it.text()} » ?"
+        if n:
+            msg += f"\n\nSes {n} métier(s) deviendront « {UNCLASSIFIED} »."
+        if QMessageBox.question(self, "Supprimer le service", msg) == QMessageBox.Yes:
+            self.list.takeItem(self.list.row(it))
+            self._refresh_combos()
+
+    def move(self, step: int):
+        row = self.list.currentRow()
+        target = row + step
+        if row < 0 or not 0 <= target < self.list.count():
+            return
+        it = self.list.takeItem(row)
+        self.list.insertItem(target, it)
+        self.list.setCurrentRow(target)
+        self._refresh_combos()
+
+    # -- métiers ------------------------------------------------------- #
+    def _add_role_row(self, role: str, service_id):
+        r = self.table.rowCount()
+        self.table.insertRow(r)
+        it = QTableWidgetItem(role)
+        f = it.font()
+        f.setBold(True)
+        it.setFont(f)
+        self.table.setItem(r, 0, it)
+        self.table.setCellWidget(r, 1, service_combo(self._services(), service_id))
+
+    def add_role(self):
+        name, ok = QInputDialog.getText(self, "Ajouter un métier", "Nom du métier :")
+        name = name.strip()
+        if not ok or not name:
+            return
+        existing = [self.table.item(r, 0).text().lower() for r in range(self.table.rowCount())]
+        if name.lower() in existing:
+            QMessageBox.information(self, "Métier existant", f"« {name} » est déjà dans la liste.")
+            return
+        cur = self.list.currentItem()
+        self._add_role_row(name, cur.data(Qt.UserRole) if cur else None)
+        self.table.scrollToBottom()
+
+    def _filter(self):
+        q = self.search.text().strip().lower()
+        for r in range(self.table.rowCount()):
+            txt = (self.table.item(r, 0).text() + " "
+                   + self.table.cellWidget(r, 1).currentText()).lower()
+            self.table.setRowHidden(r, bool(q) and q not in txt)
+
+    def get_result(self) -> tuple[list[dict], dict]:
+        mapping = {self.table.item(r, 0).text(): self.table.cellWidget(r, 1).currentData()
+                   for r in range(self.table.rowCount())}
+        return self._services(), mapping
