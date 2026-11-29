@@ -6,6 +6,8 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 
+from utils import default_services_dataset
+
 
 def build_demo_dataset() -> dict[str, list[dict]]:
     today = date.today()
@@ -22,6 +24,9 @@ def build_demo_dataset() -> dict[str, list[dict]]:
         (6, "Lucas Bernard", "lucas.bernard@exemple.fr", "+33 6 98 76 54 32", "Ingénieur du son / mixage"),
         (7, "Hodan Abdi", "hodan.abdi@exemple.dj", "+253 77 56 78 90", "Motion designer"),
         (8, "Moussa Djama", "moussa.djama@exemple.dj", "+253 77 67 89 01", "Régisseur général"),
+        (9, "Nadia Farah", "nadia.farah@exemple.dj", "+253 77 78 90 12", "Responsable commerciale"),
+        (10, "Ibrahim Moussa", "ibrahim.moussa@exemple.dj", "+253 77 89 01 23",
+         "Journaliste / rédacteur"),
     ]
     roles = [
         # (id, worker_id, role, rate_type, rate_value)
@@ -38,6 +43,10 @@ def build_demo_dataset() -> dict[str, list[dict]]:
         (11, 6, "Mixeur", "percent", 25),
         (12, 7, "Motion designer", "fixed", 120000),
         (13, 8, "Régisseur", "fixed", 45000),
+        (14, 9, "Commercial", "percent", 5),
+        (15, 9, "Chargé de clientèle", "fixed", 50000),
+        (16, 10, "Journaliste", "fixed", 70000),
+        (17, 10, "Rédacteur", "fixed", 60000),
     ]
     projects = [
         (1, "Spot TV – Lancement Télécom 5G", "Djibouti Telecom", d(40), "Livré",
@@ -63,6 +72,8 @@ def build_demo_dataset() -> dict[str, list[dict]]:
         (6, 2, 3, "Habillage graphique et motion design", "Motion design", d(12), 360000, None),
         (7, 2, None, "Régie et autorisations de tournage", "Régie", d(17), 150000, None),
         (8, 3, 4, "Enregistrement 3 spots radio", "Voix off", d(2), 240000, None),
+        (9, 1, 2, "Commission commerciale", "Autre", d(10), 205000, "5 % du montant facturé"),
+        (10, 2, 3, "Rédaction du texte et interviews", "Production", d(17), 150000, None),
     ]
     allocations = [
         # (id, expense_id, worker_id, role, rate_type, rate_value, notes)
@@ -84,9 +95,15 @@ def build_demo_dataset() -> dict[str, list[dict]]:
         (16, 6, 7, "Motion designer", "fixed", 240000, "2 versions"),
         (17, 7, 8, "Régisseur", "fixed", 45000, None),
         (18, 8, 1, "Voix off", "fixed", 180000, "3 spots"),
+        (19, 9, 9, "Commercial", "fixed", 205000, "Apport de l'affaire"),
+        (20, 10, 10, "Rédacteur", "fixed", 60000, None),
+        (21, 10, 10, "Journaliste", "fixed", 70000, "Interviews"),
     ]
 
+    services, role_services = default_services_dataset()
     return {
+        "services": services,
+        "role_services": role_services,
         "workers": [dict(id=i, name=n, email=e, phone=p, notes=no) for i, n, e, p, no in workers],
         "worker_roles": [dict(id=i, worker_id=w, role=r, rate_type=t, rate_value=float(v))
                          for i, w, r, t, v in roles],
